@@ -1,0 +1,13 @@
+{
+  "name": "figure",
+  "owner": {
+    "name": "kpiljoong"
+  },
+  "plugins": [
+    {
+      "name": "figure",
+      "source": "./",
+      "description": "Diagrams that make one point, true to the code or data they describe, in the format the destination renders, rendered and checked in light and dark before they ship."
+    }
+  ]
+}

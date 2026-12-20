@@ -1,0 +1,8 @@
+*.dark.png
+*.light.png
+*.pyc
+.DS_Store
+._*
+.agent-notes/
+__pycache__/
+evals/results/

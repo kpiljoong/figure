@@ -1,0 +1,18 @@
+{
+  "name": "figure",
+  "version": "0.1.0",
+  "description": "Diagrams that make one point, true to the code or data they describe, in the format the destination renders, rendered and checked in light and dark before they ship.",
+  "author": {
+    "name": "kpiljoong"
+  },
+  "homepage": "https://github.com/kpiljoong/figure",
+  "repository": "https://github.com/kpiljoong/figure",
+  "license": "MIT",
+  "keywords": [
+    "diagrams",
+    "mermaid",
+    "svg",
+    "documentation",
+    "agent-skills"
+  ]
+}
