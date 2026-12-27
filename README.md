@@ -2,7 +2,7 @@
 
 Diagrams that make one point, true to the code or data they describe, and rendered and looked at before they ship. When the reader has a browser, the figure is an explainer page: the agent writes a short spec of parts, links and steps, and a small kit lays it out, draws it in an editorial or hand-drawn look, and decides how much it moves and how much it says from the kind of figure and where it will be seen.
 
-One skill in the open [Agent Skills](https://agentskills.io) format (`SKILL.md`), so it works in Claude Code, Codex and other agents that read skills. It is about 2,400 words; the explainer, SVG and Mermaid notes load only when that form is used.
+One skill in the open [Agent Skills](https://agentskills.io) format (`SKILL.md`), so it works in Claude Code, Codex and other agents that read skills. It is about 2,000 words; the explainer, SVG and Mermaid notes load only when that form is used.
 
 ## What it changes
 
