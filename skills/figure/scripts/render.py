@@ -6,6 +6,8 @@ Usage: render.py FILE [--fit PX] [--out DIR] [--svg OUT.svg] [--talk]
          An explainer page made from assets/explainer.html is measured in every view it offers
          (each step, or each side of a comparison) on a laptop and on a 390 px phone, and
          photographed in each view in light mode, at its first view in dark mode, and on the phone.
+         Any other page is also checked for its HTML text, and a deck (elements with class "slide")
+         is photographed slide by slide.
   --svg  for an explainer: also write its figure as a standalone SVG (for a README) and measure that;
          OUT.light.svg and OUT.dark.svg are written beside it for a <picture> element.
   --talk for a page shown on a big screen: measured at 1920 px wide, and figure text under 20 px is
@@ -16,7 +18,8 @@ Usage: render.py FILE [--fit PX] [--out DIR] [--svg OUT.svg] [--talk]
 Prints one JSON line per diagram: the PNGs, the shown width, the smallest text in px at that width,
 and the problems it measured, in light and in dark mode:
   errors    Mermaid syntax, text overlapping text, text outside the figure, text under 11 px,
-            text with contrast under 3:1 against what is behind it
+            text with contrast under 3:1 against what is behind it; in a page or deck, HTML text
+            overlapping text, cut off by its box or leaving its slide
   warnings  text spilling over the edge of its box
 Exit code 1 if there is any error. Then look at the PNGs: the checks cannot see meaning or
 arrows that point the wrong way.
@@ -24,6 +27,8 @@ A standalone .svg is shown as an image, as a README shows it: page CSS and curre
 Needs Chrome, Chromium or Edge. Mermaid is loaded from cdn.jsdelivr.net, so Mermaid needs network.
 """
 import argparse, html, json, os, re, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 
 MERMAID = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"
 MIN_TEXT_PX = 11
@@ -108,13 +113,39 @@ SVG_SHOT = """<script>addEventListener('load',()=>{const i=document.querySelecto
 FRAME = """const FRAME_W=+(new URLSearchParams(location.search).get('frame')||0);
 if(FRAME_W&&!document.getElementById('figure-spec')){document.documentElement.style.width=FRAME_W+'px';document.body.style.margin=getComputedStyle(document.body).margin}"""
 
+# Text set in HTML (a page or a deck without the kit): lines on top of each other, lines cut off by a
+# box that hides its overflow, and lines outside their slide. Fixed and sticky bars are left out: they
+# cover the page by design.
+HTML_TEXT = """function checkText(){const out=[],lines=[],slides=[...document.querySelectorAll('.slide')];
+const at=e=>{const i=slides.indexOf(e.closest('.slide'));return i<0?'':'slide '+(i+1)+': '},q=t=>'"'+(t.length>40?t.slice(0,40)+'...':t)+'"';
+const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+for(let n;n=w.nextNode();){const t=n.data.trim().replace(/\\s+/g,' '),e=n.parentElement;
+  if(!t||e.closest('svg,script,style,noscript,template,[aria-hidden=true]')||!e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue;
+  let bar=false,boxes=[],scroll=false;
+  for(let o=e;o&&o!==document.body;o=o.parentElement){const c=getComputedStyle(o);if(c.position==='fixed'||c.position==='sticky'){bar=true;break}
+    if(/auto|scroll/.test(c.overflowX+c.overflowY))scroll=true;
+    if(!scroll&&c.display!=='inline'&&/hidden|clip/.test(c.overflowX+c.overflowY)&&c.textOverflow!=='ellipsis')boxes.push(o)}
+  if(bar)continue;const g=document.createRange();g.selectNodeContents(n);
+  const rs=[...g.getClientRects()].filter(b=>b.width>2&&b.height>4);if(!rs.length)continue;
+  if(boxes.some(o=>{const b=o.getBoundingClientRect();return b.width<4||b.height<4}))continue;
+  const slide=e.closest('.slide'),S=slide&&slide.getBoundingClientRect();let said=false;
+  for(const b of rs){const pad=b.height*.22,l={n,e,t,slide,x:b.left,y:b.top+pad,r:b.right,b:b.bottom-pad};lines.push(l);if(said)continue;
+    const beyond=o=>l.x<o.left-3||l.r>o.right+3||l.y<o.top-1||l.b>o.bottom+1;
+    if(S&&beyond(S)){out.push(['error',at(e)+'text leaves the slide: '+q(t)]);said=true}
+    else if(boxes.some(o=>beyond(o.getBoundingClientRect()))){out.push(['error',at(e)+'text is cut off by its box: '+q(t)]);said=true}}}
+lines.sort((a,b)=>a.y-b.y);const pairs=new Set();
+for(let i=0;i<lines.length;i++)for(let j=i+1;j<lines.length&&lines[j].y<lines[i].b;j++){const a=lines[i],b=lines[j];if(a.n===b.n||a.slide!==b.slide)continue;
+  const ox=Math.min(a.r,b.r)-Math.max(a.x,b.x),oy=Math.min(a.b,b.b)-Math.max(a.y,b.y);
+  if(ox>3&&oy>2&&oy>.25*Math.min(a.b-a.y,b.b-b.y)){const k=at(a.e)+'text overlaps text: '+q(a.t)+' / '+q(b.t);if(!pairs.has(k)){pairs.add(k);out.push(['error',k])}}}
+return out}"""
+
 HTML_MEASURE = """<script>addEventListener('load',async()=>{try{const F=window.figureKit;if(F&&F.ready)await F.ready;
 const st=document.createElement('style');st.textContent='*,*::before,*::after{transition:none!important}';document.head.appendChild(st);
 const views=F?F.views():[{}],r={min:1e9,issues:[],views},seen=new Set();
 for(const v of views){if(F)F.show(v);const tag=!F?'':v.side!=null?'side '+(v.side+1)+': ':v.beat?'step '+v.beat+': ':'overview: ';
   for(const s of [...document.querySelectorAll('svg')].filter(s=>s.getBoundingClientRect().width>40)){const c=check(s,1,MODE);
     r.min=Math.min(r.min,c.min);for(const[l,m]of c.issues)if(!seen.has(m)){seen.add(m);r.issues.push([l,tag+m])}}}
-if(F)F.show(views[0]);if(r.min==1e9)r.min=0;const VEN=(document.getElementById('figure')||{}).dataset||{};if(FRAME_W&&F)for(const pl of document.querySelectorAll('.fk-plate'))if(pl.scrollWidth>pl.clientWidth+4)r.issues.push([['page','doc'].includes(VEN.venue)?'error':'warning','the figure is '+pl.scrollWidth+' px wide on a '+FRAME_W+' px phone and needs a sideways swipe: use fewer columns (two at most), shorter labels or notes, or a second figure']);if(FRAME_W&&!F){let far=0,who='';for(const e of document.body.querySelectorAll('*')){if(e.closest('svg')&&e.tagName!=='svg')continue;let o=e.parentElement,clip=false;for(;o&&o!==document.body;o=o.parentElement){const ov=getComputedStyle(o).overflowX;if(ov!=='visible'){clip=true;break}}if(clip)continue;const rt=e.getBoundingClientRect().right;if(rt>far){far=rt;who=e.tagName.toLowerCase()}}
+if(F)F.show(views[0]);else{r.issues.push(...checkText());r.slides=document.querySelectorAll('.slide').length}if(r.min==1e9)r.min=0;const VEN=(document.getElementById('figure')||{}).dataset||{};if(FRAME_W&&F)for(const pl of document.querySelectorAll('.fk-plate'))if(pl.scrollWidth>pl.clientWidth+4)r.issues.push([['page','doc'].includes(VEN.venue)?'error':'warning','the figure is '+pl.scrollWidth+' px wide on a '+FRAME_W+' px phone and needs a sideways swipe: use fewer columns (two at most), shorter labels or notes, or a second figure']);if(FRAME_W&&!F){let far=0,who='';for(const e of document.body.querySelectorAll('*')){if(e.closest('svg')&&e.tagName!=='svg')continue;let o=e.parentElement,clip=false;for(;o&&o!==document.body;o=o.parentElement){const ov=getComputedStyle(o).overflowX;if(ov!=='visible'){clip=true;break}}if(clip)continue;const rt=e.getBoundingClientRect().right;if(rt>far){far=rt;who=e.tagName.toLowerCase()}}
   if(far>FRAME_W+2)r.issues.push(['error','a '+who+' reaches '+Math.round(far)+' px on a '+FRAME_W+' px phone, so the page scrolls sideways'])}r.h=Math.ceil(document.documentElement.scrollHeight);r.settings=F?F.settings():null;
 document.title='OK '+JSON.stringify(r)}catch(e){fail(e.message||e)}})</script>"""
 SVG_EXPORT = """<script>addEventListener('load',async()=>{try{const F=window.figureKit;if(!F||!F.exportSVG)return fail('this page has no figure kit');
@@ -163,7 +194,7 @@ def diagrams(path):
 def build(kind, source, path, mode, fit, measure):
     scheme, bg, fg = DARK if mode == "dark" else LIGHT
     if kind == "html":
-        inject = "<script>const FIT=0;const MODE='%s';%s%s</script>%s" % (mode, FRAME, CHECK, SVG_EXPORT if measure == "svg" else HTML_MEASURE if measure else "")
+        inject = "<script>const FIT=0;const MODE='%s';%s%s%s</script>%s" % (mode, FRAME, CHECK, HTML_TEXT, SVG_EXPORT if measure == "svg" else HTML_MEASURE if measure else "")
         return source.replace("</body>", inject + "</body>") if "</body>" in source else source + inject
     if kind == "mermaid":
         body, script = '<pre id="src" class="mermaid">' + html.escape(source) + "</pre>", MERMAID_RUN
@@ -172,6 +203,26 @@ def build(kind, source, path, mode, fit, measure):
     else:
         body, script = '<img src="file://' + html.escape(os.path.abspath(path)) + '">', SVG_SHOT
     return PAGE.format(scheme=scheme, bg=bg, fg=fg, body=body, fit=fit or 0, check=CHECK, script=script)
+
+
+def shoot_slides(exe, tmp, source, path, count, out, stem):
+    """One PNG per slide of a deck, in light mode, each scrolled into view."""
+    base = '<base href="file://%s/">' % html.escape(quote(os.path.dirname(os.path.abspath(path))))
+    head = re.search(r"<head[^>]*>", source, re.I)
+    source = source[:head.end()] + base + source[head.end():] if head else base + source
+
+    def one(i):
+        go = ("<style>html,body,*{scroll-behavior:auto!important}</style><script>addEventListener('load',()=>"
+              "document.querySelectorAll('.slide')[%d].scrollIntoView({block:'start',inline:'start'}))</script>" % i)
+        page = os.path.join(tmp, f"slide-{i}.html")
+        with open(page, "w", encoding="utf-8") as f:
+            f.write(source.replace("</body>", go + "</body>") if "</body>" in source else source + go)
+        png = os.path.join(out, f"{stem}.slide-{i + 1:02d}.light.png")
+        chrome(exe, "file://" + page, *mode_flags("light"), "--force-device-scale-factor=1",
+               f"--window-size={HTML_WIDTH},{HTML_WIDTH * 9 // 16 + 60}", f"--screenshot={png}")
+        return png
+    with ThreadPoolExecutor(4) as ex:
+        return list(ex.map(one, range(count)))
 
 
 def load(exe, page_file, content, mode, size="4000,4000", query=""):
@@ -253,6 +304,9 @@ def main():
                         png = os.path.join(out, f"{stem}{suffix}{name}.{mode}.png")
                         chrome(exe, base + query, *mode_flags(mode), "--force-device-scale-factor=1", f"--window-size={w},{min(max(h, 600), 3000)}", f"--screenshot={png}")
                         result["png"].append(png)
+                    if mode == "light" and m.get("slides", 0) > 1:
+                        result["slides"] = m["slides"]
+                        result["png"] += shoot_slides(exe, tmp, source, a.file, m["slides"], out, stem + suffix)
                     continue
                 else:
                     shot = load(exe, page_file, build(kind, source, a.file, mode, fit, False), mode)
